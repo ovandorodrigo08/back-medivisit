@@ -26,7 +26,7 @@ app.get('/', (req, res) => {
 app.use('/api/pacientes', pacientesRouter);
 app.use('/api/visitas', visitasRouter);
 app.use('/api/usuarios',require('./src/routes/usuarios'));
-
+app.use('/api/chat', require('./src/routes/chat'));
 // ── Ruta no encontrada ────────────────────────
 app.use((req, res) => {
   res.status(404).json({ error: `Ruta ${req.method} ${req.url} no encontrada` });
