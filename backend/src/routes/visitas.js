@@ -6,6 +6,7 @@ const PDFDocument = require('pdfkit');
 const path = require('path');
 const { Visita, Paciente } = require('../models');
 const cloudinary = require('../config/cloudinary');
+const { validarVisita } = require('../validarDatos');
 
 // Helper: mapea fila DB → objeto frontend
 function mapVisita(v) {
@@ -260,7 +261,7 @@ router.get('/:id', async (req, res) => {
 });
 
 // POST /api/visitas — crear
-router.post('/', async (req, res) => {
+router.post('/', validarVisita, async (req, res) => {
   const { paciente, nombreVisitante, apellidoVisitante, dni,
     domicilio, fecha, horaIngreso, horaSalida, foto } = req.body;
 
@@ -363,7 +364,7 @@ router.post('/', async (req, res) => {
 });
 
 // PUT /api/visitas/:id — actualizar
-router.put('/:id', async (req, res) => {
+router.put('/:id', validarVisita, async (req, res) => {
   const { paciente, nombreVisitante, apellidoVisitante, dni, domicilio, foto } = req.body;
 
   if (!paciente || !nombreVisitante || !apellidoVisitante || !dni || !domicilio) {

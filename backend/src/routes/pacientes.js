@@ -2,6 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const { Paciente, Visita } = require('../models');
+const { validarPaciente } = require('../validarDatos');
 
 // Mapear columnas snake_case → camelCase para el frontend
 function mapPaciente(p) {
@@ -71,7 +72,7 @@ router.get('/:id', async (req, res) => {
 });
 
 // POST /api/pacientes — crear
-router.post('/', async (req, res) => {
+router.post('/', validarPaciente, async (req, res) => {
   const { nombre, documento, direccion } = req.body;
 
   if (!nombre || !documento || !direccion) {
@@ -93,7 +94,7 @@ router.post('/', async (req, res) => {
 });
 
 // PUT /api/pacientes/:id — actualizar
-router.put('/:id', async (req, res) => {
+router.put('/:id', validarPaciente, async (req, res) => {
   const { nombre, documento, direccion } = req.body;
 
   if (!nombre || !documento || !direccion) {
@@ -115,6 +116,9 @@ router.put('/:id', async (req, res) => {
 
     res.json({ mensaje: 'Paciente actualizado', id: req.params.id });
   } catch (err) {
+    if (esDuplicado(err)) {
+      return res.status(400).json({ error: 'Ya existe otro paciente con ese documento, email o teléfono' });
+    }
     console.error('PUT /pacientes error:', err.message);
     res.status(500).json({ error: 'Error al actualizar paciente' });
   }
