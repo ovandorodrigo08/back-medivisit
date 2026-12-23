@@ -134,6 +134,29 @@ async function contarVisitasSimultaneas({ pacienteId, pacienteNombre, fecha, hor
 }
 
 // GET /api/visitas — listar todas
+// ── Control del tiempo de visita (para el informe) ──
+// Minutos permitidos por visita temporal. Cambialo acá si el hospital usa otro límite.
+const LIMITE_VISITA_MIN = 30;
+
+// Duración y estado de una visita según su hora de ingreso y de salida
+function evaluarVisita(v) {
+  const ini = aMinutos(v.horaIngreso);
+  const fin = aMinutos(v.horaSalida);
+  const duracion = ini !== null && fin !== null && fin > ini ? fin - ini : null;
+
+  if (String(v.tipo).toLowerCase() === 'permanente') {
+    return { duracion, estado: 'Permanente', excedida: false, extra: 0 };
+  }
+  if (duracion === null) {
+    return { duracion, estado: 'Sin hora de salida', excedida: false, extra: 0 };
+  }
+  if (duracion > LIMITE_VISITA_MIN) {
+    const extra = duracion - LIMITE_VISITA_MIN;
+    return { duracion, estado: `Excedido (+${extra} min)`, excedida: true, extra };
+  }
+  return { duracion, estado: 'En tiempo', excedida: false, extra: 0 };
+}
+
 router.get('/', async (req, res) => {
   try {
     const visitas = await Visita.findAll({ order: [['created_at', 'DESC']] });
@@ -180,6 +203,19 @@ router.get('/informe-semanal/pdf', async (req, res) => {
       return `${d}/${m}/${y}`;
     };
 
+    // Corte de control: se agrupan las visitas por paciente
+    const grupos = new Map();
+    visitas.forEach((v) => {
+      const info = evaluarVisita(v);
+      if (!grupos.has(v.paciente)) grupos.set(v.paciente, []);
+      grupos.get(v.paciente).push({ ...v, ...info });
+    });
+    const nombres = [...grupos.keys()].sort((x, y) => x.localeCompare(y, 'es'));
+
+    const totalExcedidas = visitas.filter((v) => evaluarVisita(v).excedida).length;
+    const totalMinutos = visitas.reduce((suma, v) => suma + (evaluarVisita(v).duracion || 0), 0);
+    const textoTiempo = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
+
     const doc = new PDFDocument({ margin: 40, size: 'A4' });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader(
@@ -196,48 +232,93 @@ router.get('/informe-semanal/pdf', async (req, res) => {
     }
 
     doc.fontSize(14).fillColor('#0c447c').text('Hospital Luis A. Güemes', 105, 40);
-    doc.fontSize(10).fillColor('#4a4a4a').text('MediVisit - Informe semanal de visitas', 105, 58);
+    doc.fontSize(10).fillColor('#4a4a4a').text('MediVisit - Informe semanal de visitas por paciente', 105, 58);
     doc.moveTo(40, 100).lineTo(555, 100).strokeColor('#185fa5').lineWidth(2).stroke();
 
     doc.fontSize(10).fillColor('#4a4a4a')
       .text(`Semana: ${formatFecha(aISO(lunes))} - ${formatFecha(aISO(domingo))}`, 40, 112)
       .text(`Generado: ${formatFecha(aISO(new Date()))}`, 400, 112);
 
-    doc.fontSize(11).fillColor('#0c447c')
-      .text(`Visitas totales: ${visitas.length}`, 40, 135)
-      .text(`Pacientes distintos: ${pacientesUnicos}`, 250, 135);
+    // Resumen (valor agregado)
+    doc.rect(40, 132, 515, 44).fill('#eef4fb');
+    doc.fontSize(10).fillColor('#0c447c')
+      .text(`Visitas totales: ${visitas.length}`, 50, 140)
+      .text(`Pacientes distintos: ${pacientesUnicos}`, 200, 140)
+      .text(`Tiempo total de visitas: ${textoTiempo(totalMinutos)}`, 350, 140);
+    doc.fillColor(totalExcedidas ? '#b91c1c' : '#15803d')
+      .text(`Visitas con tiempo excedido (más de ${LIMITE_VISITA_MIN} min): ${totalExcedidas}`, 50, 158);
 
-    let y = 165;
-    const col = { paciente: 40, visitante: 190, fecha: 340, ingreso: 420, tipo: 490 };
+    let y = 195;
+    const col = { visitante: 45, fecha: 225, ingreso: 292, salida: 345, duracion: 398, estado: 450 };
+    const FONDO = 770;
 
-    doc.rect(40, y, 515, 20).fill('#185fa5');
-    doc.fontSize(10).fillColor('#ffffff')
-      .text('Paciente', col.paciente + 5, y + 5)
-      .text('Visitante', col.visitante + 5, y + 5)
-      .text('Fecha', col.fecha + 5, y + 5)
-      .text('Ingreso', col.ingreso + 5, y + 5)
-      .text('Tipo', col.tipo + 5, y + 5);
-    y += 20;
+    const cabeceraColumnas = () => {
+      doc.rect(40, y, 515, 18).fill('#dbe7f5');
+      doc.fontSize(9).fillColor('#0c447c')
+        .text('Visitante', col.visitante, y + 5)
+        .text('Fecha', col.fecha, y + 5)
+        .text('Ingreso', col.ingreso, y + 5)
+        .text('Salida', col.salida, y + 5)
+        .text('Duración', col.duracion, y + 5)
+        .text('Estado', col.estado, y + 5);
+      y += 18;
+    };
 
-    visitas.forEach((v, i) => {
-      if (y > 780) {
-        doc.addPage();
-        y = 40;
-      }
-      if (i % 2 === 0) doc.rect(40, y, 515, 20).fill('#f7f7f7');
-      doc.fillColor('#1a1a1a').fontSize(9)
-        .text(v.paciente, col.paciente + 5, y + 6, { width: 145 })
-        .text(`${v.nombreVisitante} ${v.apellidoVisitante}`, col.visitante + 5, y + 6, { width: 145 })
-        .text(formatFecha(v.fecha), col.fecha + 5, y + 6, { width: 75 })
-        .text(v.horaIngreso || '-', col.ingreso + 5, y + 6, { width: 65 })
-        .text(v.tipo, col.tipo + 5, y + 6, { width: 60 });
-      y += 20;
+    nombres.forEach((nombre) => {
+      const filas = grupos.get(nombre);
+      const excedidas = filas.filter((f) => f.excedida);
+      const minutos = filas.reduce((suma, f) => suma + (f.duracion || 0), 0);
+
+      // Que el título del paciente no quede solo al final de una página
+      if (y + 18 + 18 + 20 > FONDO) { doc.addPage(); y = 40; }
+
+      // Título del paciente
+      doc.rect(40, y, 515, 22).fill('#185fa5');
+      doc.fontSize(11).fillColor('#ffffff')
+        .text(`Paciente: ${nombre}`, 46, y + 6, { width: 330, height: 14, ellipsis: true })
+        .text(`${filas.length} visita${filas.length === 1 ? '' : 's'}`, 400, y + 6, { width: 150, align: 'right' });
+      y += 22;
+      cabeceraColumnas();
+
+      filas.forEach((f, i) => {
+        if (y + 18 > FONDO) { doc.addPage(); y = 40; cabeceraColumnas(); }
+        if (f.excedida) doc.rect(40, y, 515, 18).fill('#fde8e8');
+        else if (i % 2 === 0) doc.rect(40, y, 515, 18).fill('#f7f7f7');
+        doc.fillColor('#1a1a1a').fontSize(9)
+          .text(`${f.nombreVisitante} ${f.apellidoVisitante}`, col.visitante, y + 5, { width: 175, height: 12, ellipsis: true })
+          .text(formatFecha(f.fecha), col.fecha, y + 5, { width: 65 })
+          .text(f.horaIngreso ? String(f.horaIngreso).slice(0, 5) : '-', col.ingreso, y + 5, { width: 50 })
+          .text(f.horaSalida ? String(f.horaSalida).slice(0, 5) : '-', col.salida, y + 5, { width: 50 })
+          .text(f.duracion === null ? '-' : `${f.duracion} min`, col.duracion, y + 5, { width: 50 });
+        doc.fillColor(f.excedida ? '#b91c1c' : '#1a1a1a')
+          .text(f.estado, col.estado, y + 5, { width: 105, height: 12, ellipsis: true });
+        y += 18;
+      });
+
+      // Subtotal del paciente (corte de control)
+      if (y + 20 > FONDO) { doc.addPage(); y = 40; }
+      doc.moveTo(40, y).lineTo(555, y).strokeColor('#185fa5').lineWidth(1).stroke();
+      doc.fontSize(9).fillColor('#0c447c')
+        .text(`Subtotal ${nombre}: ${filas.length} visita${filas.length === 1 ? '' : 's'} - ${textoTiempo(minutos)}`,
+          45, y + 5, { width: 330, height: 12, ellipsis: true });
+      doc.fillColor(excedidas.length ? '#b91c1c' : '#15803d')
+        .text(excedidas.length ? `Tiempo excedido: ${excedidas.length} visita${excedidas.length === 1 ? '' : 's'}` : 'Sin tiempo excedido',
+          380, y + 5, { width: 170, align: 'right' });
+      y += 28;
     });
 
     if (visitas.length === 0) {
       doc.fontSize(10).fillColor('#6b6b6b').text('Sin visitas registradas esta semana.', 40, y + 10);
+    } else {
+      if (y + 24 > FONDO) { doc.addPage(); y = 40; }
+      doc.rect(40, y, 515, 22).fill('#0c447c');
+      doc.fontSize(10).fillColor('#ffffff')
+        .text(`TOTAL GENERAL: ${visitas.length} visitas - ${pacientesUnicos} pacientes - ${totalExcedidas} con tiempo excedido`,
+          46, y + 6, { width: 505 });
     }
 
+    // Pie de página (sin margen inferior para que no cree una página nueva)
+    doc.page.margins.bottom = 0;
     doc.fontSize(8).fillColor('#9a9a9a')
       .text('Documento generado automáticamente por MediVisit', 40, 800, { align: 'center', width: 515 });
 
